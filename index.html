@@ -1,0 +1,540 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="運転メモ">
+<title>運転メモ</title>
+<style>
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  body { margin: 0; font-family: -apple-system, "Hiragino Kaku Gothic ProN", "Noto Sans JP", sans-serif; background: #101418; color: #f2f4f6; }
+  header { padding: 18px 16px 10px; }
+  header h1 { margin: 0; font-size: 22px; }
+  header p { margin: 6px 0 0; font-size: 13px; color: #9aa6b0; line-height: 1.6; }
+  nav { display: flex; gap: 8px; padding: 0 16px; }
+  nav button { flex: 1; padding: 13px 0; font-size: 16px; font-weight: bold; border: 1px solid #2b333b; border-radius: 12px; background: #1a2027; color: #c9d2d9; }
+  nav button.active { background: #2f7d4f; border-color: #2f7d4f; color: #fff; }
+  main { padding: 16px; padding-bottom: 48px; }
+  .panel { display: none; }
+  .panel.active { display: block; }
+  .big-btn { display: block; width: 100%; padding: 22px 0; font-size: 20px; font-weight: bold; border: none; border-radius: 16px; background: #2f7d4f; color: #fff; margin: 12px 0; }
+  .big-btn.recording { background: #c0392b; }
+  .big-btn:disabled { opacity: .45; }
+  .sub-btn { display: block; width: 100%; padding: 14px 0; font-size: 16px; font-weight: bold; border: 1px solid #2b333b; border-radius: 12px; background: #1a2027; color: #e6ebef; margin: 8px 0; }
+  .sub-btn.primary { background: #2563eb; border-color: #2563eb; color: #fff; }
+  .status { font-size: 14px; line-height: 1.7; color: #ffb454; min-height: 1.5em; margin: 6px 0; }
+  .status.ok { color: #7fd6a4; }
+  label { display: block; font-size: 13px; color: #9aa6b0; margin: 14px 0 6px; }
+  input[type="text"], input[type="url"], textarea, select { width: 100%; font-size: 16px; padding: 12px; border-radius: 10px; border: 1px solid #2b333b; background: #171d23; color: #f2f4f6; }
+  textarea { min-height: 180px; line-height: 1.8; resize: vertical; }
+  .papers { display: flex; gap: 6px; flex-wrap: wrap; margin: 8px 0; }
+  .papers button { padding: 8px 12px; font-size: 14px; border-radius: 999px; border: 1px solid #2b333b; background: #1a2027; color: #c9d2d9; }
+  .papers button.active { background: #2f7d4f; border-color: #2f7d4f; color: #fff; }
+  .item { border: 1px solid #2b333b; border-radius: 12px; padding: 14px; margin: 10px 0; background: #171d23; }
+  .item.unread { border-color: #2f7d4f; }
+  .item h3 { margin: 0 0 4px; font-size: 16px; }
+  .item p { margin: 4px 0; font-size: 13px; color: #9aa6b0; }
+  .badge { display: inline-block; font-size: 12px; padding: 2px 8px; border-radius: 999px; background: #2f7d4f; color: #fff; margin-left: 6px; vertical-align: middle; }
+  .badge.done { background: #3a4550; }
+  .row { display: flex; gap: 8px; }
+  .row .sub-btn { flex: 1; }
+  .note { font-size: 13px; line-height: 1.8; color: #9aa6b0; background: #171d23; border: 1px solid #2b333b; border-radius: 12px; padding: 12px; margin-top: 16px; }
+  .note a { color: #7fb8ff; }
+  .player { position: sticky; bottom: 0; background: #101418; padding: 10px 0 4px; }
+  .nowplaying { font-size: 14px; color: #ffb454; margin: 8px 0; line-height: 1.6; }
+  input[type="range"] { width: 100%; }
+</style>
+</head>
+<body>
+<header>
+  <h1>🚗 運転メモ</h1>
+  <p>運転中に喋ってメモを溜めて、夜にMuseが回答・記事化したものを運転中に聞くアプリ。費用はゼロ。</p>
+</header>
+
+<nav>
+  <button id="tabBtnRecord" class="active" onclick="showTab('record')">🎙️ 吹き込み</button>
+  <button id="tabBtnListen" onclick="showTab('listen')">🔊 聞く</button>
+  <button id="tabBtnSettings" onclick="showTab('settings')">⚙️ 設定</button>
+</nav>
+
+<main>
+  <!-- ============ 吹き込み ============ -->
+  <section id="tab-record" class="panel active">
+    <div class="papers" id="paperTabs"></div>
+    <button id="recBtn" class="big-btn" onclick="toggleRec()">● 録音スタート</button>
+    <div id="recStatus" class="status">まだ録音していません。停車中にボタンを押してから喋り始めてください。</div>
+    <label>タイトル（空欄なら最初の言葉から自動でつけます）</label>
+    <input type="text" id="memoTitle" placeholder="例：那須の持ち物について">
+    <label>メモの内容（音声認識の結果がここに入ります。手で直すこともできます）</label>
+    <textarea id="memoText" placeholder="ここに喋った内容がテキストで表示されます"></textarea>
+    <button class="sub-btn primary" onclick="saveCurrentPaper()">💾 この紙を保存する（Driveへ）</button>
+    <button class="sub-btn" onclick="newPaper()">📄 新しい紙にする（話題を分ける）</button>
+    <div id="saveStatus" class="status"></div>
+    <div id="queueArea"></div>
+    <div class="note">
+      <b>使い方</b><br>
+      ・出発前にこの画面を開いて録音スタート。あとは喋るだけです。<br>
+      ・話題が変わったら「新しい紙にする」で分けます（1話題＝ドキュメント1枚）。<br>
+      ・保存するとGoogleドキュメントが作られ、毎晩23:00にMuseが読んで回答・記事を作ります。<br>
+      ・iPhoneでは <b>Safari</b> で開いてください。Chromeだと音声認識が使えないことがあります。無音が続くと認識が止まることがありますが、その場合はもう一度ボタンを押してください。
+    </div>
+  </section>
+
+  <!-- ============ 聞く ============ -->
+  <section id="tab-listen" class="panel">
+    <button class="sub-btn primary" onclick="loadList(true)">🔄 一覧を更新する</button>
+    <div id="listStatus" class="status"></div>
+    <label>読み上げ速度</label>
+    <input type="range" id="rateRange" min="0.7" max="1.5" step="0.1" value="1.0" oninput="updateRateLabel()">
+    <div id="rateLabel" style="font-size:13px;color:#9aa6b0;">速度：1.0倍</div>
+    <div class="player">
+      <div id="nowPlaying" class="nowplaying"></div>
+      <div class="row">
+        <button class="sub-btn" onclick="pauseResume()">⏸ 一時停止／再開</button>
+        <button class="sub-btn" onclick="stopPlayback()">⏹ 停止</button>
+        <button class="sub-btn" onclick="playNext()">⏭ 次へ</button>
+      </div>
+      <button class="sub-btn primary" onclick="playAllUnread()">▶ 未読を全部連続再生</button>
+    </div>
+    <div id="listenList"></div>
+    <div class="note">連続再生モードは、未読の回答・記事を上から順に自動で読み上げます。聞き終わったものは自動で「既読」になります。運転中は画面を触らず、聞くだけでOKです。</div>
+  </section>
+
+  <!-- ============ 設定 ============ -->
+  <section id="tab-settings" class="panel">
+    <label>GASのURL（.../exec で終わるもの）</label>
+    <input type="url" id="gasUrl" placeholder="https://script.google.com/macros/s/XXXX/exec">
+    <button class="sub-btn primary" onclick="saveGasUrl()">💾 URLを保存</button>
+    <button class="sub-btn" onclick="testConnection()">📡 接続テスト</button>
+    <div id="settingsStatus" class="status"></div>
+    <div class="note">
+      <b>最初にやること</b><br>
+      1. script.google.com で「運転メモ_GASコード.gs」を貼ってウェブアプリとしてデプロイする（実行：自分／アクセス：全員）<br>
+      2. 発行されたURLを上に貼って保存<br>
+      3. 「接続テスト」で一覧が取れればOK<br><br>
+      Driveフォルダ「運転メモ」はこちら：<br>
+      <a href="https://drive.google.com/drive/folders/1EKRDECiaVk1fLdLRMRgc5lj-tw0_5HCy" target="_blank" rel="noopener">運転メモフォルダを開く</a><br><br>
+      このファイル自体はスマホのホーム画面に追加しておくと、アプリのように1タップで開けます（Safariの共有ボタン →「ホーム画面に追加」）。
+    </div>
+  </section>
+</main>
+
+<script>
+"use strict";
+var LS_URL = "untenMemo.gasUrl";
+var LS_QUEUE = "untenMemo.queue";
+var LS_PAPERS = "untenMemo.papersDraft";
+var LS_RATE = "untenMemo.rate";
+
+var papers = [{ title: "", text: "", saved: false }];
+var currentPaper = 0;
+var recognition = null;
+var recording = false;
+var restartCount = 0;
+var items = [];
+var playQueue = [];
+var playIndex = -1;
+var playing = false;
+var paused = false;
+var currentUtterance = null;
+
+function $(id) { return document.getElementById(id); }
+function gasUrl() { return (localStorage.getItem(LS_URL) || "").trim(); }
+function setStatus(id, msg, ok) {
+  var el = $(id);
+  el.textContent = msg;
+  el.className = "status" + (ok ? " ok" : "");
+}
+
+/* ---------- タブ ---------- */
+function showTab(name) {
+  ["record", "listen", "settings"].forEach(function (n) {
+    $("tab-" + n).classList.toggle("active", n === name);
+    $("tabBtn" + n.charAt(0).toUpperCase() + n.slice(1)).classList.toggle("active", n === name);
+  });
+  if (name === "listen") loadList(false);
+}
+
+/* ---------- JSONP（GASからの読み取り用） ---------- */
+function jsonp(url) {
+  return new Promise(function (resolve, reject) {
+    var cb = "__untenCb_" + Date.now() + "_" + Math.floor(Math.random() * 1e6);
+    var script = document.createElement("script");
+    var timer = setTimeout(function () { cleanup(); reject(new Error("timeout")); }, 20000);
+    function cleanup() {
+      clearTimeout(timer);
+      if (script.parentNode) script.parentNode.removeChild(script);
+      delete window[cb];
+    }
+    window[cb] = function (data) { cleanup(); resolve(data); };
+    script.onerror = function () { cleanup(); reject(new Error("network")); };
+    script.src = url + (url.indexOf("?") === -1 ? "?" : "&") + "callback=" + cb;
+    document.body.appendChild(script);
+  });
+}
+function gasGet(params) {
+  var url = gasUrl();
+  if (!url) return Promise.reject(new Error("no-url"));
+  return jsonp(url + "?" + params);
+}
+
+/* ---------- 紙（メモ）の管理 ---------- */
+function renderPaperTabs() {
+  var wrap = $("paperTabs");
+  wrap.innerHTML = "";
+  papers.forEach(function (p, i) {
+    var b = document.createElement("button");
+    b.textContent = (p.title || "紙" + (i + 1)) + (p.saved ? " ✓" : "");
+    if (i === currentPaper) b.className = "active";
+    b.onclick = function () { switchPaper(i); };
+    wrap.appendChild(b);
+  });
+}
+function syncPaperFromUI() {
+  papers[currentPaper].title = $("memoTitle").value;
+  papers[currentPaper].text = $("memoText").value;
+}
+function switchPaper(i) {
+  syncPaperFromUI();
+  currentPaper = i;
+  $("memoTitle").value = papers[i].title;
+  $("memoText").value = papers[i].text;
+  renderPaperTabs();
+  saveDraft();
+}
+function newPaper() {
+  syncPaperFromUI();
+  papers.push({ title: "", text: "", saved: false });
+  switchPaper(papers.length - 1);
+  setStatus("saveStatus", "新しい紙にしました。録音は続いています。", true);
+}
+function saveDraft() {
+  try { localStorage.setItem(LS_PAPERS, JSON.stringify(papers)); } catch (e) {}
+}
+function loadDraft() {
+  try {
+    var d = JSON.parse(localStorage.getItem(LS_PAPERS) || "null");
+    if (d && d.length) papers = d;
+  } catch (e) {}
+}
+
+/* ---------- 音声認識 ---------- */
+function speechRecognitionAvailable() {
+  return !!(window.SpeechRecognition || window.webkitSpeechRecognition);
+}
+function startRecognition() {
+  var SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  recognition = new SR();
+  recognition.lang = "ja-JP";
+  recognition.continuous = true;
+  recognition.interimResults = true;
+  var interim = "";
+  recognition.onresult = function (e) {
+    var finalText = "";
+    interim = "";
+    for (var i = e.resultIndex; i < e.results.length; i++) {
+      if (e.results[i].isFinal) finalText += e.results[i][0].transcript;
+      else interim += e.results[i][0].transcript;
+    }
+    if (finalText) {
+      var ta = $("memoText");
+      ta.value = (ta.value ? ta.value : "") + finalText;
+      papers[currentPaper].text = ta.value;
+      saveDraft();
+    }
+    setStatus("recStatus", "録音中… " + (interim ? "「" + interim + "」" : "喋ってください"), true);
+  };
+  recognition.onerror = function (e) {
+    if (e.error === "not-allowed" || e.error === "service-not-allowed") {
+      stopRecUI();
+      setStatus("recStatus", "マイクが許可されていません。ブラウザの設定でマイクを許可して、もう一度押してください。");
+    } else if (e.error === "no-speech") {
+      setStatus("recStatus", "音声が聞き取れませんでした。録音は続いています。");
+    }
+  };
+  recognition.onend = function () {
+    if (recording) {
+      // iPhone等で無音により止まった場合の自動再開
+      restartCount++;
+      if (restartCount <= 60) {
+        setTimeout(function () { if (recording) { try { recognition.start(); } catch (e) {} } }, 300);
+      } else {
+        stopRecUI();
+        setStatus("recStatus", "認識が何度も止まったため録音を止めました。もう一度ボタンを押してください。");
+      }
+    }
+  };
+  try { recognition.start(); } catch (e) { setStatus("recStatus", "音声認識を開始できませんでした: " + e.message); }
+}
+function toggleRec() {
+  if (recording) { stopRecUI(); return; }
+  if (!speechRecognitionAvailable()) {
+    setStatus("recStatus", "このブラウザでは音声認識が使えません。iPhoneならSafariで開いてください。手入力でも保存はできます。");
+    return;
+  }
+  if (!gasUrl()) {
+    setStatus("recStatus", "まず「設定」タブでGASのURLを入れてください。URLがなくても録音と下書き保存はできます。");
+  }
+  recording = true;
+  restartCount = 0;
+  var btn = $("recBtn");
+  btn.textContent = "■ 録音を止める";
+  btn.classList.add("recording");
+  setStatus("recStatus", "録音中… 喋ってください", true);
+  startRecognition();
+}
+function stopRecUI() {
+  recording = false;
+  if (recognition) { try { recognition.stop(); } catch (e) {} recognition = null; }
+  var btn = $("recBtn");
+  btn.textContent = "● 録音スタート";
+  btn.classList.remove("recording");
+  syncPaperFromUI();
+  saveDraft();
+  setStatus("recStatus", "録音を止めました。「この紙を保存する」でDriveに送れます。", true);
+}
+
+/* ---------- 保存（GASへPOST） ---------- */
+function saveCurrentPaper() {
+  syncPaperFromUI();
+  var p = papers[currentPaper];
+  var text = (p.text || "").trim();
+  if (!text) { setStatus("saveStatus", "内容が空です。何か喋るか入力してから保存してください。"); return; }
+  var title = (p.title || "").trim() || text.slice(0, 20);
+  if (!gasUrl()) {
+    enqueueUnsent(title, text);
+    setStatus("saveStatus", "GASのURLが未設定のため、未送信リストに保存しました。設定後に再送できます。");
+    renderQueue();
+    return;
+  }
+  setStatus("saveStatus", "送信中…");
+  fetch(gasUrl(), {
+    method: "POST",
+    mode: "no-cors",
+    headers: { "Content-Type": "text/plain;charset=utf-8" },
+    body: JSON.stringify({ action: "saveMemo", title: title, text: text })
+  }).then(function () {
+    // no-cors では返信が読めないため、一覧で確認する
+    return gasGet("action=list").then(function (data) {
+      var found = data && data.ok && data.items && data.items.some(function (it) { return it.title === title; });
+      p.saved = true;
+      p.title = title;
+      renderPaperTabs();
+      saveDraft();
+      setStatus("saveStatus", found ? "保存できました。Driveにドキュメントが作られました。" : "送信しました。一覧での確認が取れなかったので、Driveフォルダでご確認ください。", found);
+      renderQueue();
+    }).catch(function () {
+      p.saved = true;
+      renderPaperTabs();
+      saveDraft();
+      setStatus("saveStatus", "送信しました（確認の読み取りはできませんでした）。Driveフォルダでご確認ください。", true);
+    });
+  }).catch(function () {
+    enqueueUnsent(title, text);
+    setStatus("saveStatus", "送信に失敗しました。未送信リストに保存したので、電波の良いところで再送できます。");
+    renderQueue();
+  });
+}
+function enqueueUnsent(title, text) {
+  var q = getQueue();
+  q.push({ title: title, text: text, time: new Date().toISOString() });
+  localStorage.setItem(LS_QUEUE, JSON.stringify(q));
+}
+function getQueue() {
+  try { return JSON.parse(localStorage.getItem(LS_QUEUE) || "[]"); } catch (e) { return []; }
+}
+function renderQueue() {
+  var q = getQueue();
+  var area = $("queueArea");
+  if (!q.length) { area.innerHTML = ""; return; }
+  var html = "<div class='note'><b>未送信リスト（" + q.length + "件）</b><br>";
+  q.forEach(function (item, i) {
+    html += "・" + escapeHtml(item.title) + " <button onclick='resendQueued(" + i + ")'>再送</button><br>";
+  });
+  html += "</div>";
+  area.innerHTML = html;
+}
+function resendQueued(i) {
+  var q = getQueue();
+  var item = q[i];
+  if (!item || !gasUrl()) { setStatus("saveStatus", "まず設定タブでGASのURLを入れてください。"); return; }
+  fetch(gasUrl(), {
+    method: "POST",
+    mode: "no-cors",
+    headers: { "Content-Type": "text/plain;charset=utf-8" },
+    body: JSON.stringify({ action: "saveMemo", title: item.title, text: item.text })
+  }).then(function () {
+    q.splice(i, 1);
+    localStorage.setItem(LS_QUEUE, JSON.stringify(q));
+    renderQueue();
+    setStatus("saveStatus", "再送しました。「" + item.title + "」", true);
+  }).catch(function () {
+    setStatus("saveStatus", "再送に失敗しました。電波の良いところで再度お試しください。");
+  });
+}
+function escapeHtml(s) {
+  return String(s).replace(/[&<>"']/g, function (c) {
+    return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
+  });
+}
+
+/* ---------- 聞く（一覧・読み上げ） ---------- */
+function loadList(manual) {
+  if (!gasUrl()) {
+    setStatus("listStatus", "まず「設定」タブでGASのURLを入れてください。");
+    return;
+  }
+  if (manual) setStatus("listStatus", "読み込み中…");
+  gasGet("action=list").then(function (data) {
+    if (!data || !data.ok) { setStatus("listStatus", "一覧の取得に失敗しました。"); return; }
+    items = data.items || [];
+    setStatus("listStatus", items.length ? items.length + "件あります。未読からどうぞ。" : "まだ聞けるものがありません。", true);
+    renderListenList();
+  }).catch(function () {
+    setStatus("listStatus", "一覧の取得に失敗しました。GASのURLとデプロイ設定をご確認ください。");
+  });
+}
+function renderListenList() {
+  var wrap = $("listenList");
+  wrap.innerHTML = "";
+  var unread = items.filter(function (it) { return it.status === "未読"; });
+  var rest = items.filter(function (it) { return it.status !== "未読"; });
+  var ordered = unread.concat(rest);
+  if (!ordered.length) { wrap.innerHTML = "<div class='note'>まだ何もありません。メモを保存すると、夜にMuseが回答・記事を作ってここに並びます。</div>"; return; }
+  ordered.forEach(function (it) {
+    var div = document.createElement("div");
+    div.className = "item" + (it.status === "未読" ? " unread" : "");
+    var typeLabel = it.type || "";
+    div.innerHTML = "<h3>" + escapeHtml(it.title || "無題") +
+      (it.status === "未読" ? "<span class='badge'>未読</span>" : "<span class='badge done'>既読</span>") + "</h3>" +
+      "<p>" + escapeHtml(it.date || "") + " ／ " + escapeHtml(typeLabel) + " ／ " + escapeHtml(it.status || "") + "</p>";
+    var btn = document.createElement("button");
+    btn.className = "sub-btn primary";
+    btn.textContent = "▶ これを聞く";
+    btn.onclick = function () { playItem(it); };
+    div.appendChild(btn);
+    wrap.appendChild(div);
+  });
+}
+function pickVoice() {
+  var voices = speechSynthesis.getVoices() || [];
+  var ja = voices.filter(function (v) { return (v.lang || "").indexOf("ja") === 0; });
+  return ja[0] || voices[0] || null;
+}
+function speakText(text, onend) {
+  speechSynthesis.cancel();
+  var u = new SpeechSynthesisUtterance(text);
+  var v = pickVoice();
+  if (v) u.voice = v;
+  u.lang = "ja-JP";
+  u.rate = parseFloat($("rateRange").value) || 1.0;
+  u.onend = onend;
+  u.onerror = function () { if (onend) onend(); };
+  currentUtterance = u;
+  speechSynthesis.speak(u);
+}
+function playItem(it) {
+  if (!it.docId) { setStatus("listStatus", "この項目には読み上げる本文がありません。"); return; }
+  setStatus("listStatus", "「" + it.title + "」を読み込んでいます…");
+  gasGet("action=content&id=" + encodeURIComponent(it.docId)).then(function (data) {
+    if (!data || !data.ok) { setStatus("listStatus", "本文の取得に失敗しました。"); return; }
+    playing = true;
+    paused = false;
+    playQueue = [it];
+    playIndex = 0;
+    $("nowPlaying").textContent = "再生中：" + it.title;
+    speakText(data.text || "（本文が空です）", function () { finishCurrentItem(it); });
+  }).catch(function () {
+    setStatus("listStatus", "本文の取得に失敗しました。");
+  });
+}
+function finishCurrentItem(it) {
+  if (it && it.status === "未読" && it.row) {
+    gasGet("action=markRead&row=" + encodeURIComponent(it.row)).catch(function () {});
+    it.status = "既読";
+    renderListenList();
+  }
+  $("nowPlaying").textContent = "";
+  playing = false;
+  // 連続再生中なら次へ
+  if (playQueue.length > 1 && playIndex + 1 < playQueue.length) {
+    playIndex++;
+    playItem(playQueue[playIndex]);
+  }
+}
+function playAllUnread() {
+  var unread = items.filter(function (it) { return it.status === "未読" && it.docId; });
+  if (!unread.length) { setStatus("listStatus", "未読のものがありません。"); return; }
+  playQueue = unread;
+  playIndex = 0;
+  playing = true;
+  playItem(unread[0]);
+}
+function playNext() {
+  if (playQueue.length > 1 && playIndex + 1 < playQueue.length) {
+    speechSynthesis.cancel();
+    playIndex++;
+    playItem(playQueue[playIndex]);
+  } else {
+    stopPlayback();
+  }
+}
+function pauseResume() {
+  if (!playing) return;
+  if (paused) { speechSynthesis.resume(); paused = false; }
+  else { speechSynthesis.pause(); paused = true; }
+}
+function stopPlayback() {
+  speechSynthesis.cancel();
+  playing = false;
+  paused = false;
+  playQueue = [];
+  playIndex = -1;
+  $("nowPlaying").textContent = "";
+}
+function updateRateLabel() {
+  $("rateLabel").textContent = "速度：" + $("rateRange").value + "倍";
+}
+
+/* ---------- 設定 ---------- */
+function saveGasUrl() {
+  var url = $("gasUrl").value.trim();
+  if (!url) { setStatus("settingsStatus", "URLを入力してください。"); return; }
+  localStorage.setItem(LS_URL, url);
+  setStatus("settingsStatus", "保存しました。接続テストで確認してください。", true);
+}
+function testConnection() {
+  var url = $("gasUrl").value.trim();
+  if (url) localStorage.setItem(LS_URL, url);
+  if (!gasUrl()) { setStatus("settingsStatus", "まずURLを入力してください。"); return; }
+  setStatus("settingsStatus", "接続テスト中…");
+  gasGet("action=ping").then(function (data) {
+    if (data && data.ok) setStatus("settingsStatus", "接続OKです。GASとつながりました。", true);
+    else setStatus("settingsStatus", "応答はありましたが内容が想定と違います。GASコードをご確認ください。");
+  }).catch(function () {
+    setStatus("settingsStatus", "つながりませんでした。URLが正しいか、デプロイ設定（実行：自分／アクセス：全員）をご確認ください。");
+  });
+}
+
+/* ---------- 初期化 ---------- */
+(function init() {
+  loadDraft();
+  var savedUrl = localStorage.getItem(LS_URL) || "";
+  $("gasUrl").value = savedUrl;
+  var rate = localStorage.getItem(LS_RATE) || "1.0";
+  $("rateRange").value = rate;
+  updateRateLabel();
+  $("rateRange").addEventListener("change", function () { localStorage.setItem(LS_RATE, $("rateRange").value); });
+  $("memoTitle").value = papers[0].title || "";
+  $("memoText").value = papers[0].text || "";
+  $("memoTitle").addEventListener("input", function () { syncPaperFromUI(); saveDraft(); });
+  $("memoText").addEventListener("input", function () { syncPaperFromUI(); saveDraft(); });
+  if (window.speechSynthesis) speechSynthesis.getVoices();
+  if (window.speechSynthesis) speechSynthesis.onvoiceschanged = function () {};
+  renderPaperTabs();
+  renderQueue();
+})();
+</script>
+</body>
+</html>
