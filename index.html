@@ -61,21 +61,20 @@
 <main>
   <!-- ============ 吹き込み ============ -->
   <section id="tab-record" class="panel active">
-    <div class="papers" id="paperTabs"></div>
     <button id="recBtn" class="big-btn" onclick="toggleRec()">● 録音スタート</button>
     <div id="recStatus" class="status">まだ録音していません。停車中にボタンを押してから喋り始めてください。</div>
     <label>タイトル（空欄なら最初の言葉から自動でつけます）</label>
     <input type="text" id="memoTitle" placeholder="例：那須の持ち物について">
     <label>メモの内容（音声認識の結果がここに入ります。手で直すこともできます）</label>
     <textarea id="memoText" placeholder="ここに喋った内容がテキストで表示されます"></textarea>
-    <button class="sub-btn primary" onclick="saveCurrentPaper()">💾 この紙を保存する（Driveへ）</button>
-    <button class="sub-btn" onclick="newPaper()">📄 新しい紙にする（話題を分ける）</button>
+    <button class="sub-btn primary" onclick="saveCurrentPaper()">💾 保存して次の紙へ</button>
     <div id="saveStatus" class="status"></div>
     <div id="queueArea"></div>
+    <div id="sentHistory"></div>
     <div class="note">
       <b>使い方</b><br>
       ・出発前にこの画面を開いて録音スタート。あとは喋るだけです。<br>
-      ・話題が変わったら「新しい紙にする」で分けます（1話題＝ドキュメント1枚）。<br>
+      ・話題が変わったら「保存して次の紙へ」を押します（1話題＝ドキュメント1枚）。保存すると自動で新しい紙になるので、録音したまま次の話題を喋れます。<br>
       ・保存するとGoogleドキュメントが作られ、毎晩23:00にMuseが読んで回答・記事を作ります。<br>
       ・iPhoneでは <b>Safari</b> で開いてください。Chromeだと音声認識が使えないことがあります。無音が続くと認識が止まることがありますが、その場合はもう一度ボタンを押してください。
     </div>
@@ -103,6 +102,7 @@
       <button class="sub-btn primary" onclick="playAllUnread()">▶ 未読を全部連続再生</button>
     </div>
     <div id="listenList"></div>
+    <div id="doneList"></div>
     <div class="note">連続再生モードは、未読の回答・記事を上から順に自動で読み上げます。聞き終わったものは自動で「既読」になります。運転中は画面を触らず、聞くだけでOKです。</div>
   </section>
 
@@ -130,6 +130,7 @@
 var LS_URL = "untenMemo.gasUrl";
 var LS_QUEUE = "untenMemo.queue";
 var LS_PAPERS = "untenMemo.papersDraft";
+var LS_SENT = "untenMemo.sentHistory";
 var LS_RATE = "untenMemo.rate";
 
 var papers = [{ title: "", text: "", saved: false }];
@@ -189,6 +190,7 @@ function gasGet(params) {
 /* ---------- 紙（メモ）の管理 ---------- */
 function renderPaperTabs() {
   var wrap = $("paperTabs");
+  if (!wrap) return;
   wrap.innerHTML = "";
   papers.forEach(function (p, i) {
     var b = document.createElement("button");
@@ -218,6 +220,42 @@ function newPaper() {
 }
 function saveDraft() {
   try { localStorage.setItem(LS_PAPERS, JSON.stringify(papers)); } catch (e) {}
+}
+/* ---------- 吹き込み履歴と、保存後の自動めくり ---------- */
+function getSentHistory() {
+  try { return JSON.parse(localStorage.getItem(LS_SENT) || "[]"); } catch (e) { return []; }
+}
+function addSentHistory(title, sent) {
+  var h = getSentHistory();
+  h.unshift({ title: title, sent: !!sent, time: new Date().toISOString() });
+  h = h.slice(0, 30);
+  try { localStorage.setItem(LS_SENT, JSON.stringify(h)); } catch (e) {}
+}
+function renderSentHistory() {
+  var area = $("sentHistory");
+  if (!area) return;
+  var h = getSentHistory();
+  if (!h.length) { area.innerHTML = ""; return; }
+  var html = "<div class='note'><b>吹き込んだ履歴（この端末）</b><br>";
+  h.forEach(function (e) {
+    var d = new Date(e.time);
+    var label = (d.getMonth() + 1) + "/" + d.getDate() + " " +
+      String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0");
+    html += "・" + escapeHtml(label + "　" + e.title) + (e.sent ? "" : "（未送信リストに保存）") + "<br>";
+  });
+  html += "</div>";
+  area.innerHTML = html;
+}
+function advanceAfterSave(title, sent) {
+  addSentHistory(title, sent);
+  papers.splice(currentPaper, 1);
+  papers.unshift({ title: "", text: "", saved: false });
+  currentPaper = 0;
+  $("memoTitle").value = "";
+  $("memoText").value = "";
+  renderPaperTabs();
+  saveDraft();
+  renderSentHistory();
 }
 function loadDraft() {
   try {
@@ -311,7 +349,8 @@ function saveCurrentPaper() {
   var title = (p.title || "").trim() || text.slice(0, 20);
   if (!gasUrl()) {
     enqueueUnsent(title, text);
-    setStatus("saveStatus", "GASのURLが未設定のため、未送信リストに保存しました。設定後に再送できます。");
+    advanceAfterSave(title, false);
+    setStatus("saveStatus", "GASのURLが未設定のため、未送信リストに保存しました。新しい紙にしたので、そのまま次を喋れます。");
     renderQueue();
     return;
   }
@@ -325,21 +364,17 @@ function saveCurrentPaper() {
     // no-cors では返信が読めないため、一覧で確認する
     return gasGet("action=list").then(function (data) {
       var found = data && data.ok && data.items && data.items.some(function (it) { return it.title === title; });
-      p.saved = true;
-      p.title = title;
-      renderPaperTabs();
-      saveDraft();
-      setStatus("saveStatus", found ? "保存できました。Driveにドキュメントが作られました。" : "送信しました。一覧での確認が取れなかったので、Driveフォルダでご確認ください。", found);
+      advanceAfterSave(title, true);
+      setStatus("saveStatus", (found ? "保存できました。" : "送信しました。") + "新しい紙にしたので、そのまま次を喋れます。", true);
       renderQueue();
     }).catch(function () {
-      p.saved = true;
-      renderPaperTabs();
-      saveDraft();
-      setStatus("saveStatus", "送信しました（確認の読み取りはできませんでした）。Driveフォルダでご確認ください。", true);
+      advanceAfterSave(title, true);
+      setStatus("saveStatus", "送信しました（確認の読み取りはできませんでした）。新しい紙にしたので、そのまま次を喋れます。", true);
     });
   }).catch(function () {
     enqueueUnsent(title, text);
-    setStatus("saveStatus", "送信に失敗しました。未送信リストに保存したので、電波の良いところで再送できます。");
+    advanceAfterSave(title, false);
+    setStatus("saveStatus", "送信に失敗しました。未送信リストに保存したので、電波の良いところで再送できます。新しい紙にしたので、そのまま次を喋れます。");
     renderQueue();
   });
 }
@@ -374,7 +409,9 @@ function resendQueued(i) {
   }).then(function () {
     q.splice(i, 1);
     localStorage.setItem(LS_QUEUE, JSON.stringify(q));
+    addSentHistory(item.title, true);
     renderQueue();
+    renderSentHistory();
     setStatus("saveStatus", "再送しました。「" + item.title + "」", true);
   }).catch(function () {
     setStatus("saveStatus", "再送に失敗しました。電波の良いところで再度お試しください。");
@@ -407,24 +444,42 @@ function renderListenList() {
   wrap.innerHTML = "";
   var visible = items.filter(function (it) { return it.type !== "メモ"; });
   var unread = visible.filter(function (it) { return it.status === "未読"; });
-  var rest = visible.filter(function (it) { return it.status !== "未読"; });
-  var ordered = unread.concat(rest);
-  if (!ordered.length) { wrap.innerHTML = "<div class='note'>まだ何もありません。メモを保存すると、夜にMuseが回答・記事を作ってここに並びます。</div>"; return; }
-  ordered.forEach(function (it) {
-    var div = document.createElement("div");
-    div.className = "item" + (it.status === "未読" ? " unread" : "");
-    var typeLabel = it.type || "";
-    div.innerHTML = "<h3>" + escapeHtml(it.title || "無題") +
-      (it.status === "未読" ? "<span class='badge'>未読</span>" : "<span class='badge done'>既読</span>") + "</h3>" +
-      "<p>" + escapeHtml(it.date || "") + " ／ " + escapeHtml(typeLabel) + " ／ " + escapeHtml(it.status || "") + "</p>";
-    var btn = document.createElement("button");
-    btn.className = "sub-btn primary";
-    btn.textContent = "▶ これを聞く";
-    btn.onclick = function () { playItem(it); };
-    div.appendChild(btn);
-    wrap.appendChild(div);
-  });
+  var done = visible.filter(function (it) { return it.status !== "未読"; });
+  if (!visible.length) {
+    wrap.innerHTML = "<div class='note'>まだ何もありません。メモを保存すると、夜にClaudeが回答・記事を作ってここに並びます。</div>";
+  } else if (!unread.length) {
+    wrap.innerHTML = "<div class='note'>未読はありません。全部聞き終わっています。</div>";
+  }
+  unread.forEach(function (it) { wrap.appendChild(makeItemEl(it)); });
+  renderDoneList(done);
   prefetchContents();
+}
+function makeItemEl(it) {
+  var div = document.createElement("div");
+  div.className = "item" + (it.status === "未読" ? " unread" : "");
+  var typeLabel = it.type || "";
+  div.innerHTML = "<h3>" + escapeHtml(it.title || "無題") +
+    (it.status === "未読" ? "<span class='badge'>未読</span>" : "<span class='badge done'>既読</span>") + "</h3>" +
+    "<p>" + escapeHtml(it.date || "") + " / " + escapeHtml(typeLabel) + " / " + escapeHtml(it.status || "") + "</p>";
+  var btn = document.createElement("button");
+  btn.className = "sub-btn primary";
+  btn.textContent = "▶ これを聞く";
+  btn.onclick = function () { playItem(it); };
+  div.appendChild(btn);
+  return div;
+}
+function renderDoneList(done) {
+  var area = $("doneList");
+  if (!area) return;
+  area.innerHTML = "";
+  if (!done.length) return;
+  var details = document.createElement("details");
+  details.className = "note";
+  var summary = document.createElement("summary");
+  summary.textContent = "聞き終わったもの（" + done.length + "件）";
+  details.appendChild(summary);
+  done.forEach(function (it) { details.appendChild(makeItemEl(it)); });
+  area.appendChild(details);
 }
 function pickVoice() {
   var voices = speechSynthesis.getVoices() || [];
@@ -705,6 +760,7 @@ function testConnection() {
   if (window.speechSynthesis) speechSynthesis.onvoiceschanged = function () {};
   renderPaperTabs();
   renderQueue();
+  renderSentHistory();
 })();
 </script>
 </body>
