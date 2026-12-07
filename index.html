@@ -90,6 +90,11 @@
     <div id="rateLabel" style="font-size:13px;color:#9aa6b0;">速度：1.0倍</div>
     <div class="player">
       <div id="nowPlaying" class="nowplaying"></div>
+      <div id="remainTime" class="nowplaying"></div>
+      <div class="row">
+        <button class="sub-btn" onclick="skipBy(-10)">⏪ 10秒戻す</button>
+        <button class="sub-btn" onclick="skipBy(10)">10秒進む ⏩</button>
+      </div>
       <div class="row">
         <button class="sub-btn" onclick="pauseResume()">⏸ 一時停止／再開</button>
         <button class="sub-btn" onclick="stopPlayback()">⏹ 停止</button>
@@ -133,6 +138,8 @@ var recognition = null;
 var recording = false;
 var restartCount = 0;
 var items = [];
+var contentCache = {};
+var speakSession = 0;
 var playQueue = [];
 var playIndex = -1;
 var playing = false;
@@ -398,8 +405,9 @@ function loadList(manual) {
 function renderListenList() {
   var wrap = $("listenList");
   wrap.innerHTML = "";
-  var unread = items.filter(function (it) { return it.status === "未読"; });
-  var rest = items.filter(function (it) { return it.status !== "未読"; });
+  var visible = items.filter(function (it) { return it.type !== "メモ"; });
+  var unread = visible.filter(function (it) { return it.status === "未読"; });
+  var rest = visible.filter(function (it) { return it.status !== "未読"; });
   var ordered = unread.concat(rest);
   if (!ordered.length) { wrap.innerHTML = "<div class='note'>まだ何もありません。メモを保存すると、夜にMuseが回答・記事を作ってここに並びます。</div>"; return; }
   ordered.forEach(function (it) {
@@ -416,35 +424,185 @@ function renderListenList() {
     div.appendChild(btn);
     wrap.appendChild(div);
   });
+  prefetchContents();
 }
 function pickVoice() {
   var voices = speechSynthesis.getVoices() || [];
   var ja = voices.filter(function (v) { return (v.lang || "").indexOf("ja") === 0; });
   return ja[0] || voices[0] || null;
 }
+function unlockSpeech() {
+  // iOS Safari は「タップ直後」に一度 speak しておかないと、
+  // 非同期処理のあとの読み上げを無言で拒否することがある。そのための保険。
+  try {
+    var u = new SpeechSynthesisUtterance(" ");
+    u.volume = 0;
+    speechSynthesis.speak(u);
+  } catch (e) {}
+}
+function splitChunks(text) {
+  // 長い文章を一気に読ませると iOS で途中で止まることがあるため、文単位に分割する
+  var parts = String(text || "").split(/(?<=[。！？\n])/);
+  var chunks = [];
+  var buf = "";
+  parts.forEach(function (p) {
+    if (!p.trim()) return;
+    if ((buf + p).length > 120 && buf) { chunks.push(buf); buf = p; }
+    else buf += p;
+  });
+  if (buf.trim()) chunks.push(buf);
+  return chunks.length ? chunks : ["（本文が空です）"];
+}
+/* ---------- 再生エンジン（位置の目安・10秒スキップ・残り時間） ---------- */
+var CPS = 6.5; // 1倍速で1秒間に読む文字数の目安（残り時間とスキップ量の計算用）
+var track = null;
+var remainTimer = null;
+function curRate() { return parseFloat($("rateRange").value) || 1.0; }
+function buildChunks(text) {
+  var strs = splitChunks(text);
+  var arr = [];
+  var pos = 0;
+  strs.forEach(function (s) { arr.push({ start: pos, text: s }); pos += s.length; });
+  return arr;
+}
 function speakText(text, onend) {
   speechSynthesis.cancel();
-  var u = new SpeechSynthesisUtterance(text);
+  var sid = ++speakSession;
+  track = {
+    chunks: buildChunks(text || ""),
+    total: String(text || "").length,
+    onend: onend, session: sid,
+    idx: 0, offset: 0, startedAt: 0, pausedMs: 0, pauseStart: 0
+  };
+  speakChunk();
+  startRemainTimer();
+}
+var utteranceSeq = 0;
+function speakChunk() {
+  if (!track || track.session !== speakSession) return;
+  if (track.idx >= track.chunks.length) { finishTrack(); return; }
+  var ch = track.chunks[track.idx];
+  var txt = ch.text.slice(track.offset);
+  if (!txt.trim()) { track.idx++; track.offset = 0; speakChunk(); return; }
+  var u = new SpeechSynthesisUtterance(txt);
   var v = pickVoice();
   if (v) u.voice = v;
   u.lang = "ja-JP";
-  u.rate = parseFloat($("rateRange").value) || 1.0;
-  u.onend = onend;
-  u.onerror = function () { if (onend) onend(); };
+  u.rate = curRate();
+  track.startedAt = Date.now();
+  track.pausedMs = 0;
+  track.pauseStart = 0;
+  var uid = ++utteranceSeq;
+  track.utteranceId = uid;
+  var advance = function () {
+    if (!track || track.utteranceId !== uid) return;
+    track.idx++;
+    track.offset = 0;
+    speakChunk();
+  };
+  u.onend = advance;
+  u.onerror = advance;
   currentUtterance = u;
   speechSynthesis.speak(u);
 }
-function playItem(it) {
+function finishTrack() {
+  var cb = track ? track.onend : null;
+  track = null;
+  stopRemainTimer();
+  var el = $("remainTime");
+  if (el) el.textContent = "";
+  if (cb) cb();
+}
+function positionChars() {
+  if (!track) return 0;
+  var ch = track.chunks[track.idx];
+  if (!ch) return track.total;
+  var elapsedMs = Date.now() - track.startedAt - track.pausedMs;
+  if (track.pauseStart) elapsedMs -= (Date.now() - track.pauseStart);
+  var est = Math.floor(Math.max(0, elapsedMs) / 1000 * CPS * curRate());
+  return ch.start + track.offset + Math.min(est, ch.text.length - track.offset);
+}
+function skipBy(sec) {
+  if (!track || !playing) return;
+  var target = positionChars() + Math.round(sec * CPS * curRate());
+  target = Math.max(0, Math.min(target, track.total - 1));
+  var idx = 0;
+  for (var i = 0; i < track.chunks.length; i++) {
+    if (track.chunks[i].start <= target) idx = i;
+    else break;
+  }
+  var ch = track.chunks[idx];
+  var off = target - ch.start;
+  if (off > 0) {
+    var head = ch.text.slice(0, off);
+    var cut = Math.max(head.lastIndexOf("、"), head.lastIndexOf("。"));
+    if (cut >= 0 && off - cut < 40) off = cut + 1;
+  }
+  speakSession++;
+  speechSynthesis.cancel();
+  track.session = speakSession;
+  track.idx = idx;
+  track.offset = off;
+  paused = false;
+  speakChunk();
+}
+function fmtDur(s) {
+  s = Math.max(0, Math.round(s));
+  var m = Math.floor(s / 60);
+  var ss = s % 60;
+  return (m > 0 ? m + "分" : "") + ss + "秒";
+}
+function startRemainTimer() {
+  stopRemainTimer();
+  remainTimer = setInterval(updateRemain, 500);
+  updateRemain();
+}
+function stopRemainTimer() {
+  if (remainTimer) { clearInterval(remainTimer); remainTimer = null; }
+}
+function updateRemain() {
+  var el = $("remainTime");
+  if (!el) return;
+  if (!track) { el.textContent = ""; return; }
+  var remain = track.total - positionChars();
+  if (playQueue.length > 1) {
+    for (var j = playIndex + 1; j < playQueue.length; j++) {
+      var c = contentCache[playQueue[j].docId];
+      if (c != null) remain += c.length;
+    }
+  }
+  el.textContent = "残り約" + fmtDur(remain / (CPS * curRate())) + "（文字数からの目安）";
+}
+function prefetchContents() {
+  // 一覧が出た時点で未読の本文を先読みしておき、再生タップ時の待ち時間をなくす
+  var targets = items.filter(function (it) { return it.type !== "メモ" && it.docId && !contentCache[it.docId]; });
+  var i = 0;
+  function step() {
+    if (i >= targets.length) return;
+    var it = targets[i++];
+    gasGet("action=content&id=" + encodeURIComponent(it.docId)).then(function (data) {
+      if (data && data.ok) contentCache[it.docId] = data.text || "";
+    }).catch(function () {}).then(step);
+  }
+  step();
+}
+function playItem(it, keepQueue) {
   if (!it.docId) { setStatus("listStatus", "この項目には読み上げる本文がありません。"); return; }
+  unlockSpeech();
+  if (!keepQueue) { playQueue = [it]; playIndex = 0; }
+  function start(text) {
+    playing = true;
+    paused = false;
+    $("nowPlaying").textContent = "再生中：" + it.title;
+    setStatus("listStatus", "");
+    speakText(text || "（本文が空です）", function () { finishCurrentItem(it); });
+  }
+  if (contentCache[it.docId] != null) { start(contentCache[it.docId]); return; }
   setStatus("listStatus", "「" + it.title + "」を読み込んでいます…");
   gasGet("action=content&id=" + encodeURIComponent(it.docId)).then(function (data) {
     if (!data || !data.ok) { setStatus("listStatus", "本文の取得に失敗しました。"); return; }
-    playing = true;
-    paused = false;
-    playQueue = [it];
-    playIndex = 0;
-    $("nowPlaying").textContent = "再生中：" + it.title;
-    speakText(data.text || "（本文が空です）", function () { finishCurrentItem(it); });
+    contentCache[it.docId] = data.text || "";
+    start(data.text);
   }).catch(function () {
     setStatus("listStatus", "本文の取得に失敗しました。");
   });
@@ -460,33 +618,46 @@ function finishCurrentItem(it) {
   // 連続再生中なら次へ
   if (playQueue.length > 1 && playIndex + 1 < playQueue.length) {
     playIndex++;
-    playItem(playQueue[playIndex]);
+    playItem(playQueue[playIndex], true);
   }
 }
 function playAllUnread() {
-  var unread = items.filter(function (it) { return it.status === "未読" && it.docId; });
+  var unread = items.filter(function (it) { return it.type !== "メモ" && it.status === "未読" && it.docId; });
   if (!unread.length) { setStatus("listStatus", "未読のものがありません。"); return; }
   playQueue = unread;
   playIndex = 0;
   playing = true;
-  playItem(unread[0]);
+  playItem(unread[0], true);
 }
 function playNext() {
   if (playQueue.length > 1 && playIndex + 1 < playQueue.length) {
+    speakSession++;
     speechSynthesis.cancel();
     playIndex++;
-    playItem(playQueue[playIndex]);
+    playItem(playQueue[playIndex], true);
   } else {
     stopPlayback();
   }
 }
 function pauseResume() {
   if (!playing) return;
-  if (paused) { speechSynthesis.resume(); paused = false; }
-  else { speechSynthesis.pause(); paused = true; }
+  if (paused) {
+    speechSynthesis.resume();
+    paused = false;
+    if (track && track.pauseStart) { track.pausedMs += Date.now() - track.pauseStart; track.pauseStart = 0; }
+  } else {
+    speechSynthesis.pause();
+    paused = true;
+    if (track) track.pauseStart = Date.now();
+  }
 }
 function stopPlayback() {
+  speakSession++;
   speechSynthesis.cancel();
+  track = null;
+  stopRemainTimer();
+  var rt = $("remainTime");
+  if (rt) rt.textContent = "";
   playing = false;
   paused = false;
   playQueue = [];
